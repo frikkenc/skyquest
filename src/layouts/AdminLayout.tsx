@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { signOut } from 'firebase/auth'
 import { auth } from '../firebase'
 import { useAuth } from '../hooks/useAuth'
+import { CURRENT_SEASON } from '../utils/season'
 import styles from './AdminLayout.module.css'
 
 const NAV_ITEMS = {
@@ -15,7 +16,7 @@ const NAV_ITEMS = {
     { label: '📧 Email Templates', to: '/admin/emails' },
     { label: '📤 Send Queue', to: '/admin/send-queue' },
   ],
-  'Event Types · 2026': [
+  'Event Types': [
     { label: '🔵 SCSL', to: '/admin/events/scsl', badge: 2, badgeColor: 'blue' },
     { label: '♠ Poker Run', to: '/admin/events/poker-run', badge: 4, badgeColor: 'yellow' },
     { label: '⚔ Dueling DZs', to: '/admin/events/dueling-dzs' },
@@ -73,8 +74,7 @@ export default function AdminLayout() {
         </div>
         <div className={styles.tbCenter}>
           <select className={styles.tbSeason}>
-            <option>SoCal SkyQuest 2026 (active)</option>
-            <option>SoCal SkyQuest 2025 (archived)</option>
+            <option>SoCal SkyQuest {CURRENT_SEASON} (active)</option>
           </select>
           <div className={styles.tbSearch}>
             <input type="text" placeholder="Find jumper or team…" />

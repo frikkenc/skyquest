@@ -15,7 +15,7 @@ export default function Crazy8Rules() {
         <div style={{ fontSize: 13, color: 'var(--sq-gray)', marginBottom: 16 }}>
           <Link to="/schedule" style={{ color: 'var(--sq-gray)' }}>Schedule</Link>
           {' / '}
-          <Link to="/events/crazy8s/crazy8s-perris-2026" style={{ color: 'var(--sq-gray)' }}>Frikken Crazy 8's</Link>
+          <Link to="/events/crazy8s/crazy8s-perris-2027" style={{ color: 'var(--sq-gray)' }}>Frikken Crazy 8's</Link>
           {' / Rules'}
         </div>
 

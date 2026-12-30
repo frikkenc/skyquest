@@ -1,3 +1,4 @@
+import { CURRENT_SEASON } from '../utils/season'
 import styles from './Footer.module.css'
 
 export default function Footer() {
@@ -14,7 +15,7 @@ export default function Footer() {
           {' · '}
           <a href="mailto:christy@furycoaching.com">christy@furycoaching.com</a>
         </p>
-        <p style={{ marginTop: 4 }}>2026 Season</p>
+        <p style={{ marginTop: 4 }}>{CURRENT_SEASON} Season</p>
         {/* Legal text is single-sourced on furycoaching.com — link, don't duplicate. */}
         <p>
           Skydiving is dangerous — participation is governed by waivers signed at registration and

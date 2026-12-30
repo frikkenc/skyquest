@@ -87,7 +87,7 @@ export default function AdminEventType() {
       {tab === 'Overview' && (
         <div>
           <div className={styles.sectionHd}>
-            <span className={styles.sectionLabel}>2026 Instances</span>
+            <span className={styles.sectionLabel}>Instances</span>
           </div>
           <div className={styles.instanceList}>
             {instances.map(evt => (

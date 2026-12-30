@@ -8,6 +8,7 @@ import NotifyMeModal from '../components/NotifyMeModal'
 import EventCTA from '../components/EventCTA'
 import { EVENT_TYPES } from '../data/mockData'
 import { useLiveEventList } from '../hooks/useLiveEventList'
+import { CURRENT_SEASON, SEASONS, seasonOfDate } from '../utils/season'
 import type { EventInstance } from '../types'
 import styles from './Schedule.module.css'
 
@@ -34,26 +35,34 @@ export default function Schedule() {
   // status (admins only) and Firestore eventConfig overrides (everyone)
   // merged on top. Same shape as before — drop-in.
   const { events } = useLiveEventList()
-  const sorted = events
 
-  const grouped: { month: string; events: EventInstance[] }[] = []
-  sorted.forEach(evt => {
-    const month = getMonthLabel(evt.date)
-    const existing = grouped.find(g => g.month === month)
-    if (existing) existing.events.push(evt)
-    else grouped.push({ month, events: [evt] })
+  // Current season first; earlier seasons follow so their results stay reachable.
+  const seasons = SEASONS.map(season => {
+    const months: { month: string; events: EventInstance[] }[] = []
+    events.filter(e => seasonOfDate(e.date) === season).forEach(evt => {
+      const month = getMonthLabel(evt.date)
+      const existing = months.find(g => g.month === month)
+      if (existing) existing.events.push(evt)
+      else months.push({ month, events: [evt] })
+    })
+    return { season, months }
   })
 
   return (
     <>
       <Nav />
       <div className="wrap" style={{ paddingTop: 48 }}>
-        <h1 className="display" style={{ fontSize: 'clamp(26px, 6vw, 46px)' }}>2026 Season Schedule</h1>
+        <h1 className="display" style={{ fontSize: 'clamp(26px, 6vw, 46px)' }}>{CURRENT_SEASON} Season Schedule</h1>
         <p style={{ color: 'var(--sq-gray)', marginTop: 8, maxWidth: 680, lineHeight: 1.6, fontSize: 'clamp(13px, 3.5vw, 16px)' }}>
-          Seven events. Two dropzones. One scoreboard. Sign up for one, sign up for all — every result rolls up to the season leaderboard.
+          Two dropzones. One scoreboard. Sign up for one, sign up for all — every result rolls up to the season leaderboard.
         </p>
 
-        {grouped.map(group => (
+        {seasons.map(({ season, months }) => (
+          <section key={season}>
+            {season !== CURRENT_SEASON && (
+              <h2 className="display" style={{ fontSize: 'clamp(22px, 5vw, 34px)', marginTop: 64 }}>{season} Season</h2>
+            )}
+            {months.map(group => (
           <div key={group.month}>
             <div className={styles.monthTitle}>★ {group.month}</div>
             {group.events.map(evt => (
@@ -80,6 +89,8 @@ export default function Schedule() {
               </div>
             ))}
           </div>
+            ))}
+          </section>
         ))}
       </div>
       <Footer />

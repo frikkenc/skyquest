@@ -225,9 +225,16 @@ is the source of truth.
 Landing.tsx is derived, never hardcoded:
 
 ```ts
-TOTAL_EVENTS = EVENT_INSTANCES.filter(e => e.typeSlug !== 'awards' && e.status !== 'season-finale').length
-published.length // from localStorage 'sq-results-2026' or Firestore 'results_2026'
+scoringEvents(season).length // src/utils/season.ts
+published.length // results filtered with seasonOfInstance(instanceId) === season
 ```
+
+**Every season's results live in Firestore `results_2026`** (and localStorage
+`sq-results-2026`). The name is historical; the security rules only allow that
+collection. Always filter by season when reading, or two years get added up.
+
+New season: add its events to `EVENT_INSTANCES` with their Fury event ids, then
+bump `CURRENT_SEASON` in `src/utils/season.ts` and the title in `index.html`.
 
 When you add or remove an event type, the denominators stay correct
 automatically — don't reintroduce the literal `2 / 6`.

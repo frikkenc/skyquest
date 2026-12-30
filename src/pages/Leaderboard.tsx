@@ -3,7 +3,7 @@ import { collection, getDocs } from 'firebase/firestore'
 import { db } from '../firebase'
 import Nav from '../components/Nav'
 import Footer from '../components/Footer'
-import { EVENT_INSTANCES } from '../data/mockData'
+import { CURRENT_SEASON, SEASONS, scoringEvents, seasonOfInstance } from '../utils/season'
 import type {
   LeaderboardEntry, Division, IndividualStanding, GalaAward,
   PublishedEventResult, EventInstance,
@@ -29,13 +29,6 @@ function loadAwards(): GalaAward[] {
 // Used by the Individual table to render a column-per-event grid so jumpers
 // can see how each meet contributed to their total — instead of a wall of
 // inline chips.
-
-const SCORING_EVENTS: EventInstance[] = EVENT_INSTANCES
-  .filter(e => e.typeSlug !== 'awards' && e.status !== 'season-finale')
-  .slice()
-  .sort((a, b) => a.date.localeCompare(b.date))
-
-const TOTAL_EVENTS = SCORING_EVENTS.length
 
 const EVENT_TYPE_ABBREV: Record<string, string> = {
   scsl: 'SCSL',
@@ -201,7 +194,8 @@ function tabFromHash(): Tab | null {
 
 export function LeaderboardContent() {
   const [tab, setTab] = useState<Tab>(() => tabFromHash() ?? 'AAA')
-  const [published, setPublished] = useState<PublishedEventResult[]>(loadPublished)
+  const [allPublished, setPublished] = useState<PublishedEventResult[]>(loadPublished)
+  const [pickedSeason, setPickedSeason] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
 
   // Respond to hash changes after mount (e.g. clicking another in-page link).
@@ -227,15 +221,26 @@ export function LeaderboardContent() {
       .finally(() => setLoading(false))
   }, [])
 
+  // Open on the newest season that has results, so last year's standings stay up
+  // until this year's first meet is scored.
+  const season = pickedSeason
+    ?? SEASONS.find(s => allPublished.some(r => seasonOfInstance(r.instanceId) === s))
+    ?? CURRENT_SEASON
+  const seasonEvents = scoringEvents(season)
+  const totalEvents = seasonEvents.length
+  const published = allPublished.filter(r => seasonOfInstance(r.instanceId) === season)
+
   const hasPublished = published.length > 0
-  const awards = loadAwards().filter(a => a.isPublished)
+  // Awards are only stored for 2026 so far (localStorage 'sq-gala-2026').
+  const awards = season === 2026 ? loadAwards().filter(a => a.isPublished) : []
 
   function teamEntries(div: Division): LeaderboardEntry[] {
     if (hasPublished) return computeTeamStandings(published, div)
     return []
   }
 
-  const individual = computeIndividual(published, TOTAL_EVENTS)
+  const individual = computeIndividual(published, totalEvents)
+  const teamCount = new Set(published.flatMap(r => r.teams.map(t => t.teamName.trim().toLowerCase()))).size
 
   const divTabs: Tab[] = ['AAA', 'AA', 'A']
   const isTeamTab = divTabs.includes(tab)
@@ -243,21 +248,21 @@ export function LeaderboardContent() {
   return (
     <>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 16, flexWrap: 'wrap' }}>
-        <h1 className="display" style={{ fontSize: 'clamp(26px, 6vw, 46px)' }}>2026 Leaderboard</h1>
-        <span className="pill pill-live">SEASON LIVE</span>
+        <h1 className="display" style={{ fontSize: 'clamp(26px, 6vw, 46px)' }}>{season} Leaderboard</h1>
+        {season === CURRENT_SEASON && <span className="pill pill-live">SEASON LIVE</span>}
       </div>
       <p style={{ color: 'var(--sq-gray)', marginTop: 8 }}>
         {loading ? 'Loading results…' : hasPublished
-          ? `Through ${published.length} of ${TOTAL_EVENTS} scoring events · Live`
+          ? `Through ${published.length} of ${totalEvents} scoring events${season === CURRENT_SEASON ? ' · Live' : ''}`
           : 'No results yet — check back after the first event!'}
       </p>
 
       {/* KPI strip */}
       <div className={styles.statRow}>
-        <div className="card"><div className={styles.statNum}>186</div><div className={styles.statLbl}>Jumpers</div></div>
-        <div className="card"><div className={styles.statNum}>48</div><div className={styles.statLbl}>Teams</div></div>
-        <div className="card"><div className={styles.statNum}>{published.length} / {TOTAL_EVENTS}</div><div className={styles.statLbl}>Events Scored</div></div>
-        <div className="card"><div className={styles.statNum}>428</div><div className={styles.statLbl}>Top Individual Pts</div></div>
+        <div className="card"><div className={styles.statNum}>{individual.length}</div><div className={styles.statLbl}>Jumpers</div></div>
+        <div className="card"><div className={styles.statNum}>{teamCount}</div><div className={styles.statLbl}>Teams</div></div>
+        <div className="card"><div className={styles.statNum}>{published.length} / {totalEvents}</div><div className={styles.statLbl}>Events Scored</div></div>
+        <div className="card"><div className={styles.statNum}>{individual[0]?.totalPoints ?? 0}</div><div className={styles.statLbl}>Top Individual Pts</div></div>
       </div>
 
       {/* Tab bar */}
@@ -273,9 +278,13 @@ export function LeaderboardContent() {
             </button>
           ))}
         </div>
-        <select className={styles.seasonSelect}>
-          <option>2026 Season</option>
-          <option>2025 Season (archived)</option>
+        <select
+          className={styles.seasonSelect}
+          aria-label="Season"
+          value={season}
+          onChange={e => setPickedSeason(parseInt(e.target.value, 10))}
+        >
+          {SEASONS.map(s => <option key={s} value={s}>{s} Season</option>)}
         </select>
       </div>
 
@@ -311,7 +320,7 @@ export function LeaderboardContent() {
                     </td>
                     <td>
                       <div className={styles.dots}>
-                        {Array.from({ length: TOTAL_EVENTS }, (_, i) => (
+                        {Array.from({ length: totalEvents }, (_, i) => (
                           <span key={i} className={`${styles.dot} ${i < entry.eventsAttended.length ? styles.dotOn : ''}`} />
                         ))}
                       </div>
@@ -349,7 +358,7 @@ export function LeaderboardContent() {
                   <tr>
                     <th style={{ width: 40 }}>#</th>
                     <th style={{ minWidth: 160 }}>Jumper</th>
-                    {SCORING_EVENTS.map(ev => (
+                    {seasonEvents.map(ev => (
                       <th
                         key={ev.id}
                         style={{ textAlign: 'center', width: 64, fontSize: 10, letterSpacing: '.04em' }}
@@ -370,7 +379,7 @@ export function LeaderboardContent() {
                         <td>
                           <div style={{ fontWeight: 700, fontSize: 15 }}>{entry.name}</div>
                         </td>
-                        {SCORING_EVENTS.map(ev => {
+                        {seasonEvents.map(ev => {
                           const score = scoreByEvent.get(ev.id)
                           if (!score) {
                             return (
@@ -407,7 +416,7 @@ export function LeaderboardContent() {
             <div className={styles.legend} style={{ marginTop: 12 }}>
               <span style={{ fontSize: 12, color: 'var(--sq-gray)' }}>
                 Each cell shows the jumper's team adjusted total (raw round sum + handicap) for that event,
-                or — if they didn't fly. Once a jumper has flown all {TOTAL_EVENTS} scoring events,
+                or — if they didn't fly. Once a jumper has flown all {totalEvents} scoring events,
                 their worst event is dropped (shown struck-through).
               </span>
             </div>

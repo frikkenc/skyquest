@@ -4,6 +4,7 @@ import { collection, getDocs } from 'firebase/firestore'
 import { db } from '../firebase'
 import { EVENT_INSTANCES } from '../data/mockData'
 import { useFuryPublicEventList } from './useFuryData'
+import { isPastEvent } from '../utils/eventDay'
 import type { EventInstance, EventStatus } from '../types'
 import type { FuryEvent } from '../lib/furyClient'
 
@@ -61,6 +62,10 @@ export function useLiveEventList() {
         // kept Dueling DZs on Oct 25 after Fury moved it to Nov 15.
         if (instance.furyEventId) delete rest.date
         merged = { ...merged, ...(rest as Partial<EventInstance>) }
+      }
+      // Fury can leave registration open after the meet; never offer sign-up for a past date.
+      if ((merged.status === 'open' || merged.status === 'upcoming') && isPastEvent(merged.date)) {
+        merged = { ...merged, status: 'closed' }
       }
       return merged
     }).sort((a, b) => a.date.localeCompare(b.date))

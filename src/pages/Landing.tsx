@@ -6,8 +6,8 @@ import EventBadge from '../components/EventBadge'
 import StatusPill from '../components/StatusPill'
 import NotifyMeModal from '../components/NotifyMeModal'
 import EventCTA from '../components/EventCTA'
-import { EVENT_INSTANCES } from '../data/mockData'
 import { useLiveEventList } from '../hooks/useLiveEventList'
+import { CURRENT_SEASON, scoringEvents, seasonOfDate, seasonOfInstance } from '../utils/season'
 import type { LeaderboardEntry, PublishedEventResult } from '../types'
 import styles from './Landing.module.css'
 
@@ -15,14 +15,12 @@ import styles from './Landing.module.css'
 function loadPublishedCount(): number {
   try {
     const raw = JSON.parse(localStorage.getItem('sq-results-2026') ?? '[]') as PublishedEventResult[]
-    return Array.isArray(raw) ? raw.length : 0
+    return Array.isArray(raw) ? raw.filter(r => seasonOfInstance(r.instanceId) === CURRENT_SEASON).length : 0
   } catch { return 0 }
 }
 
 // Total scoring events for the season = everything except the awards finale.
-const TOTAL_SCORING_EVENTS = EVENT_INSTANCES.filter(
-  e => e.typeSlug !== 'awards' && e.status !== 'season-finale'
-).length
+const TOTAL_SCORING_EVENTS = scoringEvents(CURRENT_SEASON).length
 
 function formatDate(iso: string) {
   const d = new Date(iso + 'T12:00:00')
@@ -33,7 +31,8 @@ export default function Landing() {
   const [notifyEvent, setNotifyEvent] = useState<string | null>(null)
   const scoredCount = loadPublishedCount()
   // Same source as Schedule — mock with Fury + Firestore overrides merged on.
-  const { events } = useLiveEventList()
+  const { events: allEvents } = useLiveEventList()
+  const events = allEvents.filter(e => seasonOfDate(e.date) === CURRENT_SEASON)
 
   return (
     <>
@@ -70,9 +69,9 @@ export default function Landing() {
             className={styles.seasonLogo}
           />
           <div className={styles.seasonText}>
-            <div className={styles.eyebrow}>★ 2026 SEASON · NOW LIVE ★</div>
+            <div className={styles.eyebrow}>★ {CURRENT_SEASON} SEASON · NOW LIVE ★</div>
             <h1 className={styles.h1}>
-              One league. <span className={styles.red}>Seven events.</span> Every jump counts.
+              One league. <span className={styles.red}>One scoreboard.</span> Every jump counts.
             </h1>
             <p className={styles.tagline}>
               Southern California's formation skydiving league. Sign up solo — we build your team.
@@ -83,7 +82,7 @@ export default function Landing() {
 
       <div className="wrap">
         {/* Event tiles — the whole point of the page */}
-        <div className={styles.sectionLabel}>2026 Events</div>
+        <div className={styles.sectionLabel}>{CURRENT_SEASON} Events</div>
         <div className={styles.eventGrid}>
           {events.map(evt => (
             <Link
@@ -122,7 +121,7 @@ export default function Landing() {
           </div>
           <div className="card">
             <h3 className={styles.pillarTitle}>One Scoreboard All Season</h3>
-            <p className={styles.pillarBody}>Every event rolls into one ranking. Fly one meet or six — it all counts.</p>
+            <p className={styles.pillarBody}>Every event rolls into one ranking. Fly one meet or all of them — it all counts.</p>
           </div>
           <div className="card">
             <h3 className={styles.pillarTitle}>Swanky Year-End Awards</h3>
