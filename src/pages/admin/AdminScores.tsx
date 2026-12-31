@@ -1,9 +1,9 @@
 import { useState, useRef, useEffect, useMemo } from 'react'
-import { doc, getDoc, setDoc } from 'firebase/firestore'
+import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore'
 import { db } from '../../firebase'
 import { EVENT_INSTANCES, EVENT_RESULTS } from '../../data/mockData'
 import { loadTeamingDoc } from '../../hooks/useTeamingDoc'
-import type { Division, TeamResult, TeamRegistration, TeamingDoc, PublishedEventResult, PublishedTeamResult } from '../../types'
+import type { Division, TeamResult, TeamRegistration, TeamingDoc, PublishedEventResult, PublishedTeamResult, IndividualJppStanding } from '../../types'
 import styles from './AdminEventInstance.module.css'
 import AdminScoresPokerRun from './AdminScoresPokerRun'
 import AdminScoresCrazy8 from './AdminScoresCrazy8'
@@ -16,7 +16,18 @@ type RoundStatus = 'ok' | 'weather' | 'choice'
 type JumpData = Record<string, number[]>  // assignmentId → per-member counts
 type DzData = Record<string, 'Perris' | 'Elsinore'>
 
-interface REntry { pts: number; busts: number }
+// `entered` distinguishes a real 0-point round from a blank cell. Without it a
+// team that genuinely scores 0 in a round is indistinguishable from one that
+// hasn't been scored yet — both render as '—' and drop out of every
+// has-a-score check. Optional so grids restored from older caches/published
+// docs (which carry only pts/busts) still read correctly via hasEntry().
+interface REntry { pts: number; busts: number; entered?: boolean }
+
+// A round counts as entered if it was explicitly typed (entered === true) or
+// carries any points/busts (back-compat for data saved before `entered`).
+function hasEntry(e: REntry): boolean {
+  return e.entered === true || e.pts > 0 || e.busts > 0
+}
 interface ScoredTeam {
   teamId: string
   teamName: string
@@ -27,16 +38,17 @@ interface ScoredTeam {
 
 function parseScore(val: string): REntry {
   const t = val.trim()
-  if (!t || t === '—') return { pts: 0, busts: 0 }
+  if (!t || t === '—') return { pts: 0, busts: 0, entered: false }
   const s = t.split('/')
   return {
     pts: Math.max(0, parseInt(s[0]) || 0),
     busts: Math.max(0, parseInt(s[1] ?? '0') || 0),
+    entered: true,
   }
 }
 
 function fmtScore(e: REntry): string {
-  if (!e.pts && !e.busts) return '—'
+  if (!hasEntry(e)) return '—'
   return e.busts > 0 ? `${e.pts}(${e.busts})` : `${e.pts}`
 }
 
@@ -49,6 +61,7 @@ function initTeams(results: TeamResult[]): ScoredTeam[] {
     rounds: Array.from({ length: MAX_ROUNDS }, (_, i) => ({
       pts: r.roundScores[i] ?? 0,
       busts: r.roundBusts?.[i] ?? 0,
+      entered: i < r.roundScores.length,
     })),
   }))
 }
@@ -166,13 +179,6 @@ function loadRoundCount(instanceId: string, defaultVal: number): number {
 // stop emitting fictional placement numbers.
 const PLACEHOLDER_RANKING_POINTS = 0
 
-// JPP = score * 1000 / sum-of-jump-numbers. Higher = better for less-experienced teams.
-function calcJpp(total: number, jumps: number[]): number | null {
-  const sum = jumps.reduce((s, n) => s + (n || 0), 0)
-  if (!sum) return null
-  return Math.round((total * 1000) / sum * 10) / 10
-}
-
 export default function ScoresTab({ eventTypeSlug, instanceId }: { eventTypeSlug: string; instanceId: string }) {
   const isDueling = eventTypeSlug === 'dueling-dzs'
   const defaultRounds = isDueling ? 8 : DEFAULT_ROUNDS
@@ -194,6 +200,10 @@ export default function ScoresTab({ eventTypeSlug, instanceId }: { eventTypeSlug
   const [photoUploaded, setPhotoUploaded] = useState(false)
   const [photoProcessing, setPhotoProcessing] = useState(false)
   const [jumpData, setJumpData] = useState<JumpData>(() => isDueling ? loadJumpData(instanceId) : {})
+  // The teaming doc gives the per-team member order (incl. the videographer) so
+  // positional jump numbers map back to named jumpers for the individual JPP
+  // side competition. Loaded for Dueling only.
+  const [duelingTdoc, setDuelingTdoc] = useState<TeamingDoc | null>(null)
   const [dzData, setDzData] = useState<DzData>(() => isDueling ? loadDzData(instanceId) : {})
   const [manualTiebreak, setManualTiebreak] = useState<Record<string, number>>(() => loadTiebreaks(instanceId))
   const [linkCopied, setLinkCopied] = useState(false)
@@ -223,7 +233,7 @@ export default function ScoresTab({ eventTypeSlug, instanceId }: { eventTypeSlug
     // A cached-but-scoreless grid (e.g. the Teaming seed ran and got saved
     // before anything was typed) must not block the restore — published data
     // always beats an empty grid, never a grid someone typed into.
-    const gridHasScores = teams.some(t => t.rounds.some(r => r.pts > 0 || r.busts > 0))
+    const gridHasScores = teams.some(t => t.rounds.some(hasEntry))
     if (gridHasScores) return
     let cancelled = false
 
@@ -238,6 +248,9 @@ export default function ScoresTab({ eventTypeSlug, instanceId }: { eventTypeSlug
           rounds: Array.from({ length: MAX_ROUNDS }, (_, i) => ({
             pts: t.roundScores?.[i] ?? 0,
             busts: t.roundBusts?.[i] ?? 0,
+            // Every slot the published grid carried is a real, entered round
+            // (including genuine 0s) — mark it so it doesn't render as blank.
+            entered: i < (t.roundScores?.length ?? 0),
           })),
         })))
         setStatuses(Array.from({ length: MAX_ROUNDS }, (_, i) => result.roundStatuses?.[i] ?? 'ok'))
@@ -249,8 +262,10 @@ export default function ScoresTab({ eventTypeSlug, instanceId }: { eventTypeSlug
         return
       }
 
-      // Teaming seed only makes sense for a truly empty grid.
-      if (isDueling || cached || teams.length > 0) return
+      // Teaming seed only makes sense for a truly empty grid. Dueling seeds
+      // from Teaming too — initDuelingTeams is a stub returning [], so without
+      // this the Dueling grid could never populate from the built teams.
+      if (cached || teams.length > 0) return
       const tdoc = await loadTeamingDoc(instanceId).catch(() => null)
       if (cancelled || !tdoc) return
       const { teams: pulled, missingDivision } = teamsFromTeaming(tdoc)
@@ -267,10 +282,67 @@ export default function ScoresTab({ eventTypeSlug, instanceId }: { eventTypeSlug
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [instanceId])
 
+  // Auto-reconcile the grid against the Teaming tab on load. Teaming owns which
+  // teams exist, their names, rosters and order; the grid owns only the scores.
+  // The restore effect above bails the moment any score exists, so a grid that
+  // was seeded while teams were still being built (or before a rename) would
+  // otherwise stay frozen on stale teams with no way to refresh — exactly the
+  // Dueling case where auto-names and half-built rosters persisted after the
+  // teams were cleaned up. Scores are carried over by team id, so nothing
+  // entered is lost when the ids still match; stale phantom teams drop out.
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      // Published results are the source of truth for a published grid — don't
+      // override them with Teaming. (A live, unpublished meet has no such doc.)
+      const pub = await getDoc(doc(db, 'results_2026', instanceId)).catch(() => null)
+      if (cancelled) return
+      const pubTeams = pub?.exists() ? ((pub.data() as PublishedEventResult).teams ?? []) : []
+      if (pubTeams.some(t => (t.roundScores?.length ?? 0) > 0)) return
+
+      const tdoc = await loadTeamingDoc(instanceId).catch(() => null)
+      if (cancelled || !tdoc) return
+      const { teams: pulled } = teamsFromTeaming(tdoc)
+      if (!pulled.length) return
+
+      setTeams(prev => {
+        // Only touch the grid if it actually drifted from Teaming: a different
+        // set of teams, a rename, a reorder or a changed roster. A matching
+        // grid is left untouched so nothing flickers mid-scoring.
+        const drifted =
+          prev.length !== pulled.length ||
+          pulled.some((p, i) => {
+            const q = prev[i]
+            if (!q || q.teamId !== p.teamId || q.teamName !== p.teamName) return true
+            return p.members.map(m => m.id).join(',') !== q.members.map(m => m.id).join(',')
+          })
+        if (!drifted) return prev
+        const existing = new Map(prev.map(t => [t.teamId, t]))
+        return pulled.map(p => {
+          const prevT = existing.get(p.teamId)
+          return prevT ? { ...p, rounds: prevT.rounds } : p
+        })
+      })
+      setSeedNote(`Synced teams from the Teaming tab. Entered scores were kept where the team still exists.`)
+    })()
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [instanceId])
+
+  // Keep the teaming doc around for Dueling so the individual JPP side comp can
+  // map positional jump numbers → named jumpers and skip the videographer.
+  useEffect(() => {
+    if (!isDueling) { setDuelingTdoc(null); return }
+    let cancelled = false
+    loadTeamingDoc(instanceId).then(t => { if (!cancelled) setDuelingTdoc(t) }).catch(() => {})
+    return () => { cancelled = true }
+  }, [instanceId, isDueling])
+
   /** Re-pull teams, keeping any scores already entered (matched on team id). */
   async function pullFromTeaming() {
     const tdoc = await loadTeamingDoc(instanceId).catch(() => null)
     if (!tdoc) { setSeedNote('Could not read the Teaming tab.'); return }
+    setDuelingTdoc(tdoc)
     const { teams: pulled, missingDivision } = teamsFromTeaming(tdoc)
     if (!pulled.length) { setSeedNote('No teams saved on the Teaming tab yet.'); return }
     const existing = new Map(teams.map(t => [t.teamId, t]))
@@ -296,6 +368,55 @@ export default function ScoresTab({ eventTypeSlug, instanceId }: { eventTypeSlug
     }
     if (hasJumpoff) sum += t.rounds[roundCount]?.pts ?? 0
     return sum
+  }
+
+  // The authoritative ranking comparator — applies the published tiebreaker
+  // order, not just the total. Before this, equal-total teams were left in
+  // whatever order they happened to be in (the "why is the 8-point team with a
+  // 4 in the last round ranked below a 3?" bug). Order:
+  //   0. higher total first
+  //   1. jump-off round (if one was flown)
+  //   2. highest single-round score working backward, last round → R1 (weather
+  //      rounds skipped) — the first round they differ decides it
+  //   3/4. fastest time / judge decision — the manual ▲▼ override
+  function compareTeamsForRank(a: ScoredTeam, b: ScoredTeam): number {
+    const byTotal = effectiveTotal(b) - effectiveTotal(a)
+    if (byTotal !== 0) return byTotal
+    if (hasJumpoff) {
+      const byJo = (b.rounds[roundCount]?.pts ?? 0) - (a.rounds[roundCount]?.pts ?? 0)
+      if (byJo !== 0) return byJo
+    }
+    for (let r = roundCount - 1; r >= 0; r--) {
+      if (statuses[r] === 'weather') continue
+      const d = (b.rounds[r]?.pts ?? 0) - (a.rounds[r]?.pts ?? 0)
+      if (d !== 0) return d
+    }
+    return (manualTiebreak[a.teamId] ?? 0) - (manualTiebreak[b.teamId] ?? 0)
+  }
+
+  // Individual "jumps per point" side competition (Dueling only): each competing
+  // jumper's own jump number against the points their team scored. Jump numbers
+  // are stored per team as a positional array in teaming memberIds order (incl.
+  // the videographer), so we zip against the teaming doc's memberIds and drop
+  // the video slot. Ranked across all jumpers, highest JPP first; top 6 win.
+  function individualJppStandings(): IndividualJppStanding[] {
+    if (!duelingTdoc) return []
+    const scoreByTeam = new Map(teams.map(t => [t.teamId, effectiveTotal(t)]))
+    const rows: Omit<IndividualJppStanding, 'rank'>[] = []
+    for (const g of duelingTdoc.groups) {
+      const teamScore = scoreByTeam.get(g.id)
+      if (teamScore == null) continue
+      const arr = jumpData[g.id] ?? []
+      g.memberIds.forEach((mid, i) => {
+        if (mid === g.videoMemberId) return            // videographer doesn't compete
+        const jumps = arr[i] ?? 0
+        if (jumps <= 0) return                         // no jump number submitted yet
+        const name = duelingTdoc.memberLegalNames?.[mid] || duelingTdoc.memberNames[mid] || 'Unknown'
+        rows.push({ name, teamName: g.customName || '—', teamScore, jumps, jpp: Math.round((teamScore / jumps) * 10000) / 10000 })
+      })
+    }
+    rows.sort((a, b) => b.jpp - a.jpp)
+    return rows.map((r, i) => ({ ...r, rank: i + 1 }))
   }
 
   function cycleStatus(i: number) {
@@ -324,7 +445,7 @@ export default function ScoresTab({ eventTypeSlug, instanceId }: { eventTypeSlug
     const t = teams.find(x => x.teamId === tid)!
     const e = t.rounds[ri]
     setEditCell({ tid, ri })
-    setEditVal(!e.pts && !e.busts ? '' : e.busts ? `${e.pts}/${e.busts}` : `${e.pts}`)
+    setEditVal(!hasEntry(e) ? '' : e.busts ? `${e.pts}/${e.busts}` : `${e.pts}`)
   }
 
   function onKey(e: React.KeyboardEvent, tid: string, ri: number) {
@@ -364,6 +485,19 @@ export default function ScoresTab({ eventTypeSlug, instanceId }: { eventTypeSlug
     })
   }
 
+  // Jump numbers live in Firestore `jumps/{instanceId}` so every admin device
+  // sees the same JPP (localStorage-only stranded them in one browser). Keep a
+  // localStorage mirror so an offline reload still shows the last-known numbers.
+  useEffect(() => {
+    if (!isDueling) return
+    const unsub = onSnapshot(doc(db, 'jumps', instanceId), snap => {
+      const remote = snap.exists() ? ((snap.data() as { teams?: JumpData }).teams ?? {}) : {}
+      setJumpData(remote)
+      try { localStorage.setItem(`sq-jumps-${instanceId}`, JSON.stringify(remote)) } catch { /* quota */ }
+    }, () => { /* offline / permission — keep the localStorage copy already loaded */ })
+    return () => unsub()
+  }, [instanceId, isDueling])
+
   function refreshJumps() {
     setJumpData(loadJumpData(instanceId))
   }
@@ -398,22 +532,15 @@ export default function ScoresTab({ eventTypeSlug, instanceId }: { eventTypeSlug
     })
 
     if (isDueling) {
+      // Team leaderboard ranks by SCORE (the main competition), ties broken by
+      // compareTeamsForRank. JPP is a separate INDIVIDUAL side comp, below.
       const dt = teams
-        .map(t => {
-          const jumps = jumpData[t.teamId] ?? []
-          const total = effectiveTotal(t)
-          return { ...t, total, jpp: calcJpp(total, jumps) }
-        })
-        .sort((a, b) => {
-          if (a.jpp != null && b.jpp != null) return b.jpp - a.jpp
-          if (a.jpp != null) return -1
-          if (b.jpp != null) return 1
-          return b.total - a.total
-        })
+        .map(t => ({ ...t, total: effectiveTotal(t) }))
+        .sort(compareTeamsForRank)
       dt.forEach((t, i) => publishedTeams.push({
         rank: i + 1, teamId: t.teamId, teamName: t.teamName,
         members: t.members, division: 'Open',
-        rawScore: t.total, jpp: t.jpp,
+        rawScore: t.total,
         rankingPoints: PLACEHOLDER_RANKING_POINTS,
         ...roundsOf(t),
       }))
@@ -422,7 +549,7 @@ export default function ScoresTab({ eventTypeSlug, instanceId }: { eventTypeSlug
         const dt = teams
           .filter(t => t.division === div)
           .map(t => ({ ...t, total: effectiveTotal(t) }))
-          .sort((a, b) => b.total - a.total)
+          .sort(compareTeamsForRank)
         dt.forEach((t, i) => publishedTeams.push({
           rank: i + 1, teamId: t.teamId, teamName: t.teamName,
           members: t.members, division: div,
@@ -441,6 +568,9 @@ export default function ScoresTab({ eventTypeSlug, instanceId }: { eventTypeSlug
       roundCount,
       roundStatuses: statuses.slice(0, roundCount),
       hasJumpoff,
+      // Freeze the individual jumps-per-point standings so the public page can
+      // show them without the auth-gated jump numbers (Dueling only; [] else).
+      ...(isDueling ? { individualJpp: individualJppStandings() } : {}),
     }
 
     // Keep localStorage as local cache
@@ -585,7 +715,7 @@ export default function ScoresTab({ eventTypeSlug, instanceId }: { eventTypeSlug
                     const entry = team.rounds[i] ?? { pts: 0, busts: 0 }
                     const isEditing = editCell?.tid === team.teamId && editCell?.ri === i
                     const isWeather = statuses[i] === 'weather'
-                    const hasScore = entry.pts > 0 || entry.busts > 0
+                    const hasScore = hasEntry(entry)
                     return (
                       <td key={i} style={{ padding: '3px 2px', textAlign: 'center' }}>
                         {isEditing ? (
@@ -624,7 +754,7 @@ export default function ScoresTab({ eventTypeSlug, instanceId }: { eventTypeSlug
                           />
                         ) : (
                           <div onClick={() => startEdit(team.teamId, roundCount)}
-                            style={{ minHeight: 26, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 4, cursor: 'pointer', fontSize: 12, color: e.pts ? 'var(--sq-yellow)' : 'rgba(255,255,255,.15)', fontWeight: e.pts ? 700 : 400 }}>
+                            style={{ minHeight: 26, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 4, cursor: 'pointer', fontSize: 12, color: hasEntry(e) ? 'var(--sq-yellow)' : 'rgba(255,255,255,.15)', fontWeight: hasEntry(e) ? 700 : 400 }}>
                             {fmtScore(e)}
                           </div>
                         )}
@@ -700,12 +830,10 @@ export default function ScoresTab({ eventTypeSlug, instanceId }: { eventTypeSlug
         </div>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
           {!saved && <span style={{ fontSize: 12, color: 'var(--sq-yellow)' }}>● Unsaved</span>}
-          {!isDueling && (
-            <button className={styles.adminBtn} onClick={pullFromTeaming} style={{ fontSize: 11 }}
-              title="Re-read teams, names and divisions from the Teaming tab. Scores already entered are kept.">
-              ⟳ Teams
-            </button>
-          )}
+          <button className={styles.adminBtn} onClick={pullFromTeaming} style={{ fontSize: 11 }}
+            title="Re-read teams, names and divisions from the Teaming tab. Scores already entered are kept (matched by team).">
+            ⟳ Teams
+          </button>
           <button className={styles.adminBtn} onClick={resetTeams} title="Clear entered scores; teams stay">Clear scores</button>
           <button
             className={`${styles.adminBtn} ${styles.primary}`}
@@ -789,37 +917,79 @@ export default function ScoresTab({ eventTypeSlug, instanceId }: { eventTypeSlug
         for 6 pts or{' '}
         <code style={{ background: 'rgba(255,255,255,.08)', padding: '1px 4px', borderRadius: 3 }}>6/2</code>{' '}
         for 6 pts + 2 busts (displayed as 6(2)). Tab advances cells. Click a round header to flag as weather ☁ or choice ?.
-        {isDueling && <> JPP = raw score × 1000 ÷ team's total jump numbers (higher = better).</>}
+        {isDueling && <> The team table ranks by score; the individual points-per-jump comp (each jumper's team score ÷ their own jumps) is below.</>}
       </p>
 
-      {/* ── Dueling DZs — single Open table ── */}
+      {/* ── Dueling DZs — team table (ranked by score) ── */}
       {isDueling && (() => {
         const dt = teams
-          .map(t => {
-            const jumps = jumpData[t.teamId] ?? []
-            const total = effectiveTotal(t)
-            return { ...t, total, jpp: calcJpp(total, jumps) }
-          })
-          .sort((a, b) => {
-            if (a.jpp != null && b.jpp != null) {
-              if (b.jpp !== a.jpp) return b.jpp - a.jpp
-              return (manualTiebreak[a.teamId] ?? 0) - (manualTiebreak[b.teamId] ?? 0)
-            }
-            if (a.jpp != null) return -1
-            if (b.jpp != null) return 1
-            if (b.total !== a.total) return b.total - a.total
-            return (manualTiebreak[a.teamId] ?? 0) - (manualTiebreak[b.teamId] ?? 0)
-          })
+          .map(t => ({ ...t, total: effectiveTotal(t) }))
+          .sort(compareTeamsForRank)
         return (
           <div style={{ marginBottom: 28 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 2px', borderBottom: '2px solid var(--adm-border)', marginBottom: 1 }}>
               <span style={{ fontFamily: 'Bungee', fontStyle: 'italic', fontSize: 15, color: 'var(--adm-ink)', letterSpacing: '.04em' }}>Open</span>
-              <span style={{ fontSize: 11, color: 'var(--adm-mute)' }}>{dt.length} team{dt.length !== 1 ? 's' : ''}</span>
-              {Object.keys(jumpData).length > 0 && (
-                <span style={{ fontSize: 11, color: '#64b5f6', marginLeft: 4 }}>· ranked by JPP</span>
-              )}
+              <span style={{ fontSize: 11, color: 'var(--adm-mute)' }}>{dt.length} team{dt.length !== 1 ? 's' : ''} · ranked by score</span>
             </div>
-            {renderScoreTable(dt, true)}
+            {renderScoreTable(dt, false)}
+          </div>
+        )
+      })()}
+
+      {/* ── Dueling DZs — individual jumps-per-point side comp (top 6 win) ── */}
+      {isDueling && (() => {
+        const standings = individualJppStandings()
+        const submitted = Object.keys(jumpData).length
+        return (
+          <div style={{ marginBottom: 28 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '8px 2px', borderBottom: '2px solid var(--adm-border)', marginBottom: 1 }}>
+              <span style={{ fontFamily: 'Bungee', fontStyle: 'italic', fontSize: 15, color: '#64b5f6', letterSpacing: '.04em' }}>Individual · Points-Per-Jump</span>
+              <span style={{ fontSize: 11, color: 'var(--adm-mute)' }}>top 6 win · {standings.length} jumper{standings.length !== 1 ? 's' : ''}</span>
+            </div>
+            {standings.length === 0 ? (
+              <div style={{ padding: '16px 4px', fontSize: 12, color: 'var(--adm-mute)' }}>
+                {submitted === 0
+                  ? 'No jump numbers yet — once teams are checked in and have a team score, JPP ranks here.'
+                  : 'Waiting on team scores — enter round scores above and the ranking fills in.'}
+              </div>
+            ) : (
+              <div className={styles.scoreGridWrap}>
+                <table className={styles.scoreGrid}>
+                  <thead>
+                    <tr>
+                      <th style={{ textAlign: 'left', width: 36 }}>#</th>
+                      <th style={{ textAlign: 'left', minWidth: 150 }}>Jumper</th>
+                      <th style={{ textAlign: 'left', minWidth: 120 }}>Team</th>
+                      <th style={{ textAlign: 'center', width: 70 }}>Team pts</th>
+                      <th style={{ textAlign: 'center', width: 70 }}>Jumps</th>
+                      <th style={{ textAlign: 'center', width: 80, color: '#64b5f6' }}>Pts/Jump</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {standings.map(s => {
+                      const win = s.rank <= 6
+                      return (
+                        <tr key={`${s.name}-${s.teamName}`} style={{
+                          borderBottom: '1px solid rgba(255,255,255,.04)',
+                          borderLeft: win ? '2px solid rgba(100,181,246,.55)' : undefined,
+                          background: win ? 'rgba(100,181,246,.05)' : undefined,
+                        }}>
+                          <td className={`${styles.rankCell} ${s.rank === 1 ? styles.r1 : s.rank === 2 ? styles.r2 : s.rank === 3 ? styles.r3 : ''}`} style={{ verticalAlign: 'middle' }}>{s.rank}</td>
+                          <td style={{ paddingLeft: 12, fontSize: 13, fontWeight: 600, color: 'var(--adm-ink)' }}>{s.name}</td>
+                          <td style={{ fontSize: 12, color: 'var(--adm-mute)' }}>{s.teamName}</td>
+                          <td style={{ textAlign: 'center', fontSize: 13 }}>{s.teamScore}</td>
+                          <td style={{ textAlign: 'center', fontSize: 13 }}>{s.jumps.toLocaleString()}</td>
+                          <td style={{ textAlign: 'center', fontWeight: 700, fontSize: 14, color: '#64b5f6' }}>{s.jpp.toFixed(3)}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <p style={{ fontSize: 11, color: 'var(--adm-mute)', marginTop: 8 }}>
+              Points/Jump = team score ÷ the jumper's own total jump number (higher = better). Top 6 jumpers win. Videographers excluded.
+            </p>
           </div>
         )
       })()}
@@ -829,7 +999,7 @@ export default function ScoresTab({ eventTypeSlug, instanceId }: { eventTypeSlug
         const dt = teams
           .filter(t => t.division === div)
           .map(t => ({ ...t, total: effectiveTotal(t) }))
-          .sort((a, b) => b.total !== a.total ? b.total - a.total : (manualTiebreak[a.teamId] ?? 0) - (manualTiebreak[b.teamId] ?? 0))
+          .sort(compareTeamsForRank)
         if (!dt.length) return null
 
         return (

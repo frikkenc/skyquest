@@ -351,6 +351,44 @@ export default function EventInstance() {
               </>
             )}
 
+            {/* Individual Jumps-Per-Point — Dueling DZs side competition, top 6 win.
+                Each jumper's own jump number vs the points their team scored. */}
+            {published?.individualJpp && published.individualJpp.length > 0 && (
+              <div style={{ marginTop: 32 }}>
+                <h2 style={{ fontSize: 18, marginBottom: 4 }}>Individual · Points-Per-Jump</h2>
+                <p style={{ color: 'var(--sq-gray)', fontSize: 13, marginBottom: 12 }}>
+                  A side competition: each jumper's team score divided by their own jump number
+                  (higher wins). Top 6 take the prize.
+                </p>
+                <div className="card" style={{ padding: 0, overflowX: 'auto' }}>
+                  <table className="lb" style={{ minWidth: 480 }}>
+                    <thead>
+                      <tr>
+                        <th style={{ width: 52 }}>#</th>
+                        <th>Jumper</th>
+                        <th>Team</th>
+                        <th style={{ textAlign: 'center' }}>Team pts</th>
+                        <th style={{ textAlign: 'center' }}>Jumps</th>
+                        <th style={{ textAlign: 'right' }}>Pts/Jump</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {published.individualJpp.slice(0, 6).map(s => (
+                        <tr key={`${s.name}-${s.teamName}`}>
+                          <td className={`rank ${s.rank <= 3 ? `rank-${s.rank}` : ''}`}>{s.rank}</td>
+                          <td style={{ fontWeight: 700 }}>{s.name}</td>
+                          <td style={{ color: 'var(--sq-gray)', fontSize: 13 }}>{s.teamName}</td>
+                          <td style={{ textAlign: 'center' }}>{s.teamScore}</td>
+                          <td style={{ textAlign: 'center' }}>{s.jumps.toLocaleString()}</td>
+                          <td className="pts" style={{ textAlign: 'right' }}>{s.jpp.toFixed(3)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
             {/* Hop to season-wide views */}
             {published != null && (
               <div

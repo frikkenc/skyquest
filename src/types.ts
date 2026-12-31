@@ -257,6 +257,20 @@ export interface PublishedTeamResult {
   roundBusts?: number[]
 }
 
+// A row in the Dueling DZs individual "jumps per point" side competition:
+// a jumper's own jump number against the points their team scored. Ranked
+// across every competing jumper (videographers excluded), top 6 win. Frozen
+// into the published doc at Publish time so the public page can show it without
+// the auth-gated jump numbers.
+export interface IndividualJppStanding {
+  rank: number
+  name: string
+  teamName: string
+  teamScore: number   // points the jumper's team scored
+  jumps: number       // the jumper's own total jump number
+  jpp: number          // teamScore / jumps (higher = better)
+}
+
 export interface PublishedEventResult {
   instanceId: string
   eventName: string
@@ -266,6 +280,8 @@ export interface PublishedEventResult {
   roundCount?: number
   roundStatuses?: ('ok' | 'weather' | 'choice')[]
   hasJumpoff?: boolean
+  // Dueling DZs only: the individual jumps-per-point standings (see type above).
+  individualJpp?: IndividualJppStanding[]
 }
 
 export interface IndividualStanding {

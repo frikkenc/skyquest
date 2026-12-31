@@ -128,5 +128,16 @@ service cloud.firestore {
       allow read, write: if request.auth != null;
     }
 
+    // ── SkyQuest Dueling DZs jump numbers (for JPP) ─────────────────────────
+    // Per-team jump counts the admin Scores tab reads to compute JPP (jumps
+    // per point). One doc per event instance: { teams: { [teamId]: number[] },
+    // updatedAt }. Admin-only (authed) read+write — the numbers are entered/
+    // seeded by the scorekeeper, not submitted anonymously, so no public access
+    // is needed. Was localStorage-only, which stranded the numbers in whichever
+    // browser typed them; this lets any admin device see the same JPP.
+    match /jumps/{instanceId} {
+      allow read, write: if request.auth != null;
+    }
+
   }
 }
